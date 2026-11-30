@@ -1,0 +1,72 @@
+# MediTrust AI — finalized SDD invariants
+
+These rules apply across `backend/`, `mobile_app/`, `web_dashboard/`, and
+`iot_firmware/`. Patient data and device keys are highly sensitive.
+
+## 1. Product and role boundaries
+
+- The only human roles are `patient`, `physician`, and `admin`.
+- `/api/auth/register` may create only patient and physician accounts. Admin
+  accounts are provisioned by a trusted seed/administrative process, never by
+  public registration.
+- Physician registration is not physician approval. Offline responder
+  privileges require an approved `PhysicianProfile`.
+- Do not reintroduce gamification, triage assessments, an `emergency_bay`,
+  paramedic as a separate role, or `EV1` QR tokens.
+
+## 2. Verification and review
+
+- Use `CONFIDENCE_THRESHOLD=0.99` for Egyptian National ID OCR and medical
+  document VLM fields.
+- A field below 0.99 is `S_PEND`. Critical attributes `blood_group`,
+  `allergy`, and `medication_dose` are always `S_PEND` for specialist physician
+  review, regardless of confidence. `S_VER` is never auto-assigned to them.
+- Contradictions are `S_CONF`; never silently overwrite a verified clinical
+  fact. Keep evidence and provenance for human review.
+- Only `S_VER` records may be included in an emergency band payload.
+
+## 3. Appointments and consent
+
+- Booking creates a `Requested` appointment and an `Appointment_Temp` consent
+  in the same PostgreSQL transaction.
+- Enforce `UniqueConstraint(physician_id, slot_id)` on appointments and
+  `UniqueConstraint(physician_id, start_time)` on slots.
+- Completing, cancelling, or rejecting an appointment revokes its temporary
+  consent in that same transaction. Explicit consent can be granted or
+  revoked independently and must have a recorded `revoked_at`.
+
+## 4. Audit ledger
+
+- Every ledger entry hashes canonical JSON together with `previous_hash` using
+  SHA-256. The chain is append-only.
+- PostgreSQL must install a `BEFORE UPDATE OR DELETE` trigger on
+  `audit.ledger_entries` that raises `Audit ledger is append-only`.
+- Include platform audit event types and all six Smart Band event types. Do
+  not log secrets, OTPs, raw identity documents, or private key material.
+
+## 5. Smart Band protocol
+
+- `S_EMERG` contains only verified `blood_group`, severe allergies, chronic
+  conditions, and emergency contacts.
+- Encode canonical CBOR. Use a canonical CBOR header `H`, 12-byte nonce `N`,
+  AES-256-GCM ciphertext including its 16-byte tag `C`, and a raw 64-byte
+  ECDSA P-256 signature `S` over `H || N || C`. The outer canonical CBOR
+  envelope is `[H, N, C, S]`; `H` is also the GCM AAD.
+- Derive the per-band AES key with HKDF-SHA256 from `K_epoch`, using
+  `key_id || tag_uid` as `info`. NTAG215 tag UIDs are seven bytes; key IDs are
+  sixteen bytes. Enforce a 504-byte maximum for the complete encoded envelope.
+- Never store plaintext epoch/master keys in the database, logs, source control,
+  or client-visible configuration. Keep private signing material server-side.
+
+## 6. Engineering and privacy
+
+- Keep transport, application, domain, and persistence layers separate.
+- Use explicit Python types, Pydantic v2 boundary validation, parameterized
+  SQL, server-side authorization, safe transaction handling, and stable
+  structured errors. Never expose stack traces, SQL, tokens, secrets, or local
+  paths to clients.
+- Use Arabic/English localization, RTL/LTR mirroring, keyboard/touch access,
+  and non-color-only urgency/verification indicators in all UIs.
+- Add focused tests for boundary confidence values, critical-field review,
+  consent atomicity/revocation, append-only enforcement, role restrictions,
+  invalid cryptographic inputs, replay, and the 504-byte payload limit.
